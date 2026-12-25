@@ -1,16 +1,16 @@
-// swift-tools-version: 5.9
+// swift-tools-version: 6.0
 import PackageDescription
 
 let package = Package(
     name: "CheMCPKit",
     platforms: [
-        .macOS(.v14)
+        .macOS(.v15)
     ],
     products: [
         .library(name: "CheMCPKit", targets: ["CheMCPKit"])
     ],
     dependencies: [
-        .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", .upToNextMinor(from: "0.12.0"))
+        .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", .upToNextMajor(from: "1.0.0"))
     ],
     targets: [
         .target(
@@ -19,9 +19,14 @@ let package = Package(
                 .product(name: "MCP", package: "swift-sdk")
             ]
         ),
+        .executableTarget(
+            name: "StdioServerFixture",
+            dependencies: ["CheMCPKit"],
+            path: "Tests/StdioServerFixture"
+        ),
         .testTarget(
             name: "CheMCPKitTests",
-            dependencies: ["CheMCPKit"]
+            dependencies: ["CheMCPKit", "StdioServerFixture"]
         )
     ]
 )
