@@ -42,17 +42,60 @@ struct StdioServerProcessTests {
     }
 
     /// Nobody reads the output or the error output when the client is gone.
-    @Test(arguments: [false, true])
-    func `The server gives up on a tool that does not end`(clientIsGone: Bool) throws {
+    @Test(arguments: ["wait", "block"], [false, true])
+    func `The server gives up on tools that do not end`(tool: String, clientIsGone: Bool) throws {
         let errors = Pipe()
         let server = try ServerProcess(["short limit"], standardError: errors)
         try server.initialize()
-        try server.send(["jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": ["name": "wait"]])
+        // One for each thread that Swift runs tasks on, and more.
+        for id in 100..<(110 + ProcessInfo.processInfo.activeProcessorCount) {
+            try server.send(["jsonrpc": "2.0", "id": id, "method": "tools/call", "params": ["name": tool]])
+        }
         if clientIsGone {
             try server.stopReading()
             try errors.fileHandleForReading.close()
         }
+        let start = Date()
         #expect(try server.finish() == 1)
+        #expect(Date().timeIntervalSince(start) < 25, "far below the default limit and the time that the tools take")
+        guard !clientIsGone else { return }
+        let reason = String(decoding: errors.fileHandleForReading.availableData, as: UTF8.self)
+        #expect(reason.hasPrefix("Error: ") && reason.contains("Input ended"), "\(reason)")
+    }
+
+    /// The error output is a full pipe that nobody reads.
+    @Test func `The server ends when it cannot write why`() throws {
+        let errors = Pipe()
+        let writer = errors.fileHandleForWriting.fileDescriptor
+        _ = fcntl(writer, F_SETFL, O_NONBLOCK)
+        while write(writer, [UInt8](repeating: 0, count: 4096), 4096) > 0 {}
+        _ = fcntl(writer, F_SETFL, 0)
+        let server = try ServerProcess(["short limit"], standardError: errors)
+        try server.initialize()
+        try server.send(["jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": ["name": "wait"]])
+        #expect(try server.finish() == 1)
+        withExtendedLifetime(errors) {}
+    }
+
+    /// The client is gone, so nobody can answer the question of the tool.
+    @Test(arguments: [false, true])
+    func `A tool that asks the client ends with the input`(inputEndsFirst: Bool) throws {
+        let server = try ServerProcess()
+        try server.initialize(capabilities: ["elicitation": [String: Any]()])
+        try server.send(["jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": ["name": "ask"]])
+        if !inputEndsFirst { #expect(try server.nextAnswer()["method"] as? String == "elicitation/create") }
+        let start = Date()
+        let rest = try server.remainingMessages()
+        #expect(rest.contains { $0["id"] as? Int == 9 && ($0["result"] != nil || $0["error"] != nil) }, "\(rest)")
+        #expect(try server.finish() == 0)
+        #expect(Date().timeIntervalSince(start) < 25)
+    }
+
+    @Test(arguments: [SIGTERM, SIGINT, SIGHUP])
+    func `A signal ends the server with 0`(signal: Int32) throws {
+        let server = try ServerProcess()
+        try server.initialize()
+        #expect(try server.finish(signal: signal) == 0)
     }
 
     /// Clients of older revisions open the connection with `initialize`.
@@ -74,17 +117,35 @@ struct StdioServerProcessTests {
         #expect(try server.finish() == 0)
     }
 
-    /// A subscription has no answer before it ends, and the end of the input ends it. Waiting for its answer would take
-    /// the whole limit, and the server would report a failure.
-    @Test func `An open subscription does not hold the end back`() throws {
+    /// A subscription runs until the input ends. Waiting for its answer would take the whole limit, and the server would
+    /// report a failure; ending at once would lose the last messages.
+    @Test func `An open subscription ends with the input`() throws {
         let server = try ServerProcess()
-        var params = Self.stateless
-        params["notifications"] = ["toolsListChanged": true]
-        try server.send(["jsonrpc": "2.0", "id": 9, "method": "subscriptions/listen", "params": params])
+        try server.send(Self.subscription(to: ["toolsListChanged": true]))
         #expect(try server.nextAnswer()["method"] as? String == "notifications/subscriptions/acknowledged")
         let start = Date()
+        let rest = try server.remainingMessages()
+        #expect(rest.contains { $0["id"] as? Int == 9 && $0["result"] != nil }, "\(rest)")
         #expect(try server.finish() == 0)
         #expect(Date().timeIntervalSince(start) < 25)
+    }
+
+    /// The input ends right after the request.
+    @Test(arguments: [true, false])
+    func `A subscription is acknowledged or refused`(isValid: Bool) throws {
+        for _ in 0..<10 {
+            let server = try ServerProcess()
+            try server.send(Self.subscription(to: isValid ? ["toolsListChanged": true] : 5))
+            let messages = try server.remainingMessages()
+            #expect(messages.contains { isValid ? $0["method"] as? String == "notifications/subscriptions/acknowledged" : $0["error"] != nil }, "\(messages)")
+            #expect(try server.finish() == 0)
+        }
+    }
+
+    private static func subscription(to notifications: Any) -> [String: Any] {
+        var params = stateless
+        params["notifications"] = notifications
+        return ["jsonrpc": "2.0", "id": 9, "method": "subscriptions/listen", "params": params]
     }
 
     private static var stateless: [String: Any] { ["_meta": [
@@ -128,18 +189,18 @@ private final class ServerProcess {
 
     /// Performs the handshake and returns the protocol version the server answers.
     @discardableResult
-    func initialize(protocolVersion: String = "2025-11-25") throws -> String {
+    func initialize(protocolVersion: String = "2025-11-25", capabilities: [String: Any] = [:]) throws -> String {
         lastID += 1
-        try send(Self.initialization(id: lastID, protocolVersion: protocolVersion))
+        try send(Self.initialization(id: lastID, protocolVersion: protocolVersion, capabilities: capabilities))
         let response = try nextAnswer()
         try send(["jsonrpc": "2.0", "method": "notifications/initialized"])
         let result = try #require(response["result"] as? [String: Any], "\(response)")
         return try #require(result["protocolVersion"] as? String)
     }
 
-    static func initialization(id: Int, protocolVersion: String = "2025-11-25") -> [String: Any] {
+    static func initialization(id: Int, protocolVersion: String = "2025-11-25", capabilities: [String: Any] = [:]) -> [String: Any] {
         ["jsonrpc": "2.0", "id": id, "method": "initialize", "params": [
-            "protocolVersion": protocolVersion, "capabilities": [String: Any](),
+            "protocolVersion": protocolVersion, "capabilities": capabilities,
             "clientInfo": ["name": "tests", "version": "1"],
         ]]
     }
@@ -157,21 +218,26 @@ private final class ServerProcess {
         try input.fileHandleForWriting.write(contentsOf: messages.reduce(into: Data()) { data, message in
             data += try JSONSerialization.data(withJSONObject: message) + Data("\n".utf8)
         })
+        return try remainingMessages()
+    }
+
+    /// Ends the server's input, and returns everything it still writes.
+    func remainingMessages() throws -> [[String: Any]] {
         try input.fileHandleForWriting.close()
-        var answers: [[String: Any]] = []
+        var messages: [[String: Any]] = []
         while let line = try readLine() {
-            answers.append(try #require(try JSONSerialization.jsonObject(with: line) as? [String: Any]))
+            messages.append(try #require(try JSONSerialization.jsonObject(with: line) as? [String: Any]))
         }
-        return answers
+        return messages
     }
 
     func stopReading() throws {
         try output.fileHandleForReading.close()
     }
 
-    /// Ends the server's input, unless that is done, and returns its exit status.
-    func finish() throws -> Int32 {
-        try input.fileHandleForWriting.close()
+    /// Ends the server's input, unless that is done, or sends it a signal, and returns its exit status.
+    func finish(signal: Int32? = nil) throws -> Int32 {
+        if let signal { kill(process.processIdentifier, signal) } else { try input.fileHandleForWriting.close() }
         let deadline = Date(timeIntervalSinceNow: Self.hangLimit)
         while process.isRunning {
             guard Date() < deadline else { throw Failure(description: "The server did not exit at the end of input") }

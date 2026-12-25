@@ -10,6 +10,8 @@ struct AnsweringTransportTests {
     private static let request = #"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#
     private static let cancellation = #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#
 
+    private static let subscription = #"{"jsonrpc":"2.0","id":7,"method":"subscriptions/listen","params":{"notifications":{}}}"#
+
     /// The first case is the one of the spec. The others break the protocol, and `Server` answers them all the same.
     @Test(arguments: [
         [request],
@@ -26,6 +28,8 @@ struct AnsweringTransportTests {
         // Not a request, but refused with its id.
         [#"{"jsonrpc":"2.0","id":7}"#],
         [#"{"jsonrpc":"2.0","id":7,"method":5}"#],
+        // Neither acknowledged nor refused.
+        [subscription],
     ])
     func `The end of the input becomes an error when a request has no answer`(messages: [String]) async throws {
         await #expect(throws: MCPError.self) { try await receive(messages) }
@@ -41,8 +45,8 @@ struct AnsweringTransportTests {
         [#"{"jsonrpc":"2.0","id":7,"error":{"code":0,"message":""}}"#],
         [#"{"jsonrpc":"2.0","id":7,"error":5}"#],
         [#"{"id":7,"result":{}}"#],
-        // Ends with the input, and not before.
-        [#"{"jsonrpc":"2.0","id":7,"method":"subscriptions/listen","params":{"notifications":{}}}"#],
+        // `Server` does not answer a batch with a subscription in it.
+        ["[\(request),\(subscription)]"],
     ])
     func `Nothing holds the end of the input back when no request is open`(messages: [String]) async throws {
         #expect(try await receive(messages) == messages)
@@ -61,6 +65,43 @@ struct AnsweringTransportTests {
         for message in messages {
             #expect(try await received.next() == Data(message.utf8))
         }
+    }
+
+    @Test(arguments: [
+        #"{"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged","params":{"notifications":{},"_meta":{"io.modelcontextprotocol/subscriptionId":7}}}"#,
+        #"{"jsonrpc":"2.0","id":7,"error":{"code":-32602,"message":""}}"#,
+    ])
+    func `A subscription holds the end back until it is acknowledged or refused`(reply: String) async throws {
+        let transport = AnsweringTransport(FinishedInput([Self.subscription]), limit: .seconds(30))
+        var messages = await transport.receive().makeAsyncIterator()
+        _ = try await messages.next()
+        try await transport.send(Data(reply.utf8))
+        #expect(try await messages.next() == nil)
+    }
+
+    /// The client is gone. The question comes after the end of the input or before it.
+    @Test func `A question of the server is refused when the input has ended`() async throws {
+        let transport = AnsweringTransport(FinishedInput([Self.request]), limit: .seconds(30))
+        var messages = await transport.receive().makeAsyncIterator()
+        _ = try await messages.next()
+        for id in 1...2 {
+            try await transport.send(Data(#"{"jsonrpc":"2.0","id":\#(id),"method":"roots/list"}"#.utf8))
+            let refusal = try #require(try await messages.next())
+            let object = try #require(try JSONSerialization.jsonObject(with: refusal) as? [String: Any])
+            #expect(object["id"] as? Int == id)
+            #expect(object["error"] != nil)
+        }
+        try await transport.send(Data(#"{"jsonrpc":"2.0","id":7,"result":{}}"#.utf8))
+        #expect(try await messages.next() == nil)
+    }
+
+    /// The client no longer reads.
+    @Test func `An answer that cannot be sent does not hold the end back`() async throws {
+        let transport = AnsweringTransport(FinishedInput([Self.request], sendFails: true), limit: .seconds(30))
+        var messages = await transport.receive().makeAsyncIterator()
+        _ = try await messages.next()
+        await #expect(throws: MCPError.self) { try await transport.send(Data(#"{"jsonrpc":"2.0","id":7,"result":{}}"#.utf8)) }
+        #expect(try await messages.next() == nil)
     }
 
     /// A client must not use an id twice, but when it does, both requests get an answer.
@@ -87,7 +128,10 @@ private actor FinishedInput: TransportWrapper {
     nonisolated let wrapped: any Transport = InMemoryTransport.makePair().server
     private let messages: AsyncThrowingStream<Data, Swift.Error>
 
-    init(_ messages: [String]) {
+    private let sendFails: Bool
+
+    init(_ messages: [String], sendFails: Bool = false) {
+        self.sendFails = sendFails
         self.messages = AsyncThrowingStream { continuation in
             for message in messages { continuation.yield(Data(message.utf8)) }
             continuation.finish()
@@ -96,5 +140,7 @@ private actor FinishedInput: TransportWrapper {
 
     func receive() async -> AsyncThrowingStream<Data, Swift.Error> { messages }
 
-    func send(_ data: Data, options: TransportSendOptions) async throws {}
+    func send(_ data: Data, options: TransportSendOptions) async throws {
+        if sendFails { throw MCPError.connectionClosed }
+    }
 }

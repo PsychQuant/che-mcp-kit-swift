@@ -12,23 +12,35 @@ import MCP
 /// `Server` queues its refusals of messages that break the protocol, 1,024 or 4 MiB at most, and drops the rest. After
 /// a flood of such messages this waits for refusals that never come, until the limit.
 ///
-/// A `subscriptions/listen` is not waited for: it runs until one side ends it, and the end of the input is that end.
+/// A `subscriptions/listen` is waited for until it is acknowledged or refused: it runs until one side ends it, and the
+/// end of the input is that end.
+///
+/// After the end of the input the client cannot answer either. A request of the server that is still open then, or that
+/// a tool sends later, gets an error, so that the tool ends instead of waiting for the whole limit.
 public actor AnsweringTransport: TransportWrapper {
     public nonisolated let wrapped: any Transport
     private let limit: Duration
     /// How many answers each id still gets. A client that uses an id twice gets two: the result, and an error.
     private var unanswered: [ID: Int] = [:]
     private var allAnswered: CheckedContinuation<Void, Never>?
+    /// The requests of the server that the client has not answered.
+    private var asked: Set<ID> = []
+    private var inputEnded = false
     private var messages: AsyncThrowingStream<Data, Swift.Error>?
+    private var toServer: AsyncThrowingStream<Data, Swift.Error>.Continuation?
+    private let onInputEnd: @Sendable () -> Void
 
     /// - Parameters:
     ///   - wrapped: The transport that reads and writes. Standard input and output, with no limit on the length of a
     ///     message: with the limit of the SDK, a longer one ends the server without an answer.
     ///   - limit: How long the end of input waits for answers. A request that never ends must not keep the process alive
     ///     after its client is gone.
-    public init(_ wrapped: any Transport = StdioTransport(maximumMessageLength: .max), limit: Duration = .seconds(30)) {
+    ///   - onInputEnd: Called once when the input ends, before the wait for answers.
+    public init(_ wrapped: any Transport = StdioTransport(maximumMessageLength: .max), limit: Duration = .seconds(30),
+                onInputEnd: @escaping @Sendable () -> Void = {}) {
         self.wrapped = wrapped
         self.limit = limit
+        self.onInputEnd = onInputEnd
     }
 
     /// Returns the same stream on every call, as `Transport` requires.
@@ -36,6 +48,7 @@ public actor AnsweringTransport: TransportWrapper {
         if let messages { return messages }
         let (stream, continuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
         messages = stream
+        toServer = continuation
         let received = await wrapped.receive()
         let forwarding = Task {
             do {
@@ -43,6 +56,7 @@ public actor AnsweringTransport: TransportWrapper {
                     self.noteReceived(data)
                     continuation.yield(data)
                 }
+                self.noteInputEnd()
                 try await self.waitForAnswers()
                 continuation.finish()
             } catch {
@@ -54,21 +68,39 @@ public actor AnsweringTransport: TransportWrapper {
     }
 
     public func send(_ data: Data, options: TransportSendOptions) async throws {
+        let messages = Envelope.messages(in: data)
+        asked.formUnion(messages.compactMap(\.openedID))
         // Also when the send fails: a client that no longer reads gets no answer, however long the server waits.
-        defer { noteSent(data) }
+        defer {
+            messages.compactMap(\.settledID).forEach(settle)
+            if inputEnded { refuseAsked() }
+        }
         try await wrapped.send(data, options: options)
     }
 
     private func noteReceived(_ data: Data) {
         let messages = Envelope.messages(in: data)
-        for id in messages.compactMap(\.openedID) { unanswered[id, default: 0] += 1 }
+        asked.subtract(messages.compactMap(\.settledID))
+        // `Server` does not answer a batch with a subscription in it.
+        if messages.count == 1 || !messages.contains(where: \.opensSubscription) {
+            for id in messages.compactMap(\.openedID) { unanswered[id, default: 0] += 1 }
+        }
         // A cancelled request gets no answer, also when the cancellation comes before it in a batch.
         messages.compactMap(\.cancelledID).forEach(settle)
     }
 
-    private func noteSent(_ data: Data) {
-        guard !unanswered.isEmpty else { return }
-        Envelope.messages(in: data).compactMap(\.answeredID).forEach(settle)
+    private func noteInputEnd() {
+        inputEnded = true
+        onInputEnd()
+        refuseAsked()
+    }
+
+    private func refuseAsked() {
+        for id in asked {
+            guard let refusal = try? JSONEncoder().encode(Envelope.refusal(of: id)) else { continue }
+            toServer?.yield(refusal)
+        }
+        asked = []
     }
 
     private func settle(_ id: ID) {
@@ -97,14 +129,16 @@ public actor AnsweringTransport: TransportWrapper {
     }
 }
 
-/// Which request a JSON-RPC message opens, answers or cancels.
+/// Which request a JSON-RPC message opens, settles or cancels.
 ///
 /// Reads messages with the types of the SDK, so that it takes them for what `Server` takes them for. A message with an
 /// id gets an answer, if only an error, unless it is an answer itself.
 private struct Envelope: Decodable {
     let openedID: ID?
-    let answeredID: ID?
+    /// The request that the message answers, or the subscription that it acknowledges.
+    let settledID: ID?
     let cancelledID: ID?
+    let opensSubscription: Bool
 
     /// A method and a notification with any content, as `Server` reads a message before it looks at the name.
     private enum AnyCall: MCP.Method {
@@ -128,14 +162,21 @@ private struct Envelope: Decodable {
         // With a method, `Server` takes it for an answer only when it can read the result or the error.
         let isAnswer = (container.contains(.result) || container.contains(.error))
             && (method == nil || (try? Response<AnyCall>(from: decoder)) != nil)
-        openedID = isAnswer || method == OpenSubscriptionStream.name ? nil : id
-        answeredID = isAnswer ? id : nil
+        openedID = isAnswer ? nil : id
+        opensSubscription = !isAnswer && method == OpenSubscriptionStream.name
+        if method == SubscriptionsAcknowledgedNotification.name {
+            settledID = (try? Message<SubscriptionsAcknowledgedNotification>(from: decoder))?.meta?.subscriptionID
+        } else {
+            settledID = isAnswer ? id : nil
+        }
         if method == CancelledNotification.name, (try? Message<AnyNotice>(from: decoder)) != nil {
             cancelledID = (try? Message<CancelledNotification>(from: decoder))?.params.requestID
         } else {
             cancelledID = nil
         }
     }
+
+    static func refusal(of id: ID) -> some Encodable { AnyCall.response(id: id, error: .connectionClosed) }
 
     /// The messages in `data`, which holds one message or a batch, without those that cannot be read.
     static func messages(in data: Data) -> [Envelope] {
