@@ -253,7 +253,7 @@ public enum CLIRunner {
 
     /// Formats a failed `--cli` call as the single stdout line. The default is the shared
     /// `{ "error": { "code", "message" } }` envelope (`formatErrorForCLI`).
-    public typealias ErrorFormatter = (Error) -> String
+    public typealias ErrorFormatter = @Sendable (Error) -> String
 
     public static let defaultErrorFormatter: ErrorFormatter = { formatErrorForCLI($0).jsonMessage }
 
