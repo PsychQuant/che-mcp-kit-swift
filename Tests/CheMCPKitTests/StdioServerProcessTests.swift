@@ -50,6 +50,7 @@ struct StdioServerProcessTests {
         for id in 100..<(110 + ProcessInfo.processInfo.activeProcessorCount) {
             try server.send(["jsonrpc": "2.0", "id": id, "method": "tools/call", "params": ["name": tool]])
         }
+        Thread.sleep(forTimeInterval: 0.5)   // the tools hold every thread before the input ends
         if clientIsGone {
             try server.stopReading()
             try errors.fileHandleForReading.close()
