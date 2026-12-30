@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import Testing
 
@@ -173,13 +172,21 @@ private final class ServerProcess {
     /// - Parameter standardError: Where the server writes its errors. Nobody reads them by default.
     init(_ arguments: [String] = [], standardInput: FileHandle? = nil, standardError: Any = FileHandle.nullDevice) throws {
         process.arguments = arguments
-        process.executableURL = Bundle(for: ServerProcess.self).bundleURL
-            .deletingLastPathComponent().appending(path: "StdioServerFixture")
+        #if canImport(Darwin)
+        let products = Bundle(for: ServerProcess.self).bundleURL.deletingLastPathComponent()
+        #else
+        let products = Bundle.main.bundleURL   // the test runner is an executable next to the fixture
+        #endif
+        process.executableURL = products.appending(path: "StdioServerFixture")
         process.standardInput = standardInput ?? input
         process.standardOutput = output
         process.standardError = standardError
         // A write to a server that has ended then throws, instead of ending the test run with SIGPIPE.
+        #if canImport(Darwin)
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        #else
+        _ = signal(SIGPIPE, SIG_IGN)
+        #endif
         try process.run()
     }
 
@@ -248,12 +255,22 @@ private final class ServerProcess {
 
     /// How many times the kernel switched to one of the server's threads so far.
     func contextSwitches() throws -> Int32 {
+        #if canImport(Darwin)
         var info = proc_taskinfo()
         let size = Int32(MemoryLayout<proc_taskinfo>.size)
         guard proc_pidinfo(process.processIdentifier, PROC_PIDTASKINFO, 0, &info, size) == size else {
             throw Failure(description: "proc_pidinfo failed: errno \(errno)")
         }
         return info.pti_csw
+        #else
+        let threads = "/proc/\(process.processIdentifier)/task"
+        return try FileManager.default.contentsOfDirectory(atPath: threads).reduce(0) { total, thread in
+            // voluntary_ctxt_switches and nonvoluntary_ctxt_switches
+            try String(contentsOfFile: "\(threads)/\(thread)/status", encoding: .utf8).split(separator: "\n")
+                .filter { $0.contains("ctxt_switches:") }
+                .reduce(total) { $0 + (Int32($1.split(separator: "\t").last ?? "") ?? 0) }
+        }
+        #endif
     }
 
     func send(_ message: [String: Any]) throws {
@@ -273,7 +290,7 @@ private final class ServerProcess {
                 return Data(unread[..<newline])
             }
             var descriptor = pollfd(fd: output.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
-            let ready = Darwin.poll(&descriptor, 1, Int32(Self.hangLimit * 1000))
+            let ready = poll(&descriptor, 1, Int32(Self.hangLimit * 1000))
             if ready < 0, errno == EINTR { continue }
             guard ready > 0 else { throw Failure(description: "The server did not answer") }
             let chunk = output.fileHandleForReading.availableData

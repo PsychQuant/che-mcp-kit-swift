@@ -38,7 +38,12 @@ public enum StdioServer {
 
     /// Writes from a thread of its own, because standard error can be a full pipe that nobody reads.
     private static func fail(_ reason: String) -> Never {
-        _ = fcntl(STDERR_FILENO, F_SETNOSIGPIPE, 1)   // when the client is gone, the write fails instead of ending the process
+        // when the client is gone, the write fails instead of ending the process
+        #if canImport(Darwin)
+        _ = fcntl(STDERR_FILENO, F_SETNOSIGPIPE, 1)
+        #else
+        _ = signal(SIGPIPE, SIG_IGN)   // no such flag per descriptor here; the process is about to end
+        #endif
         let written = DispatchSemaphore(value: 0)
         Thread.detachNewThread {
             try? FileHandle.standardError.write(contentsOf: Data("Error: \(ErrorSanitizer.escapeForStderr(reason))\n".utf8))

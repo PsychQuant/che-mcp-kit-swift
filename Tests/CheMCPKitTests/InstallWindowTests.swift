@@ -1,3 +1,4 @@
+#if os(macOS)   // SelfUpdate exists only there
 import Foundation
 import Testing
 @testable import CheMCPKit
@@ -280,3 +281,4 @@ struct InstallWindowTests {
         #expect(attrs[.systemNumber] as? Int == parentDevice)
     }
 }
+#endif

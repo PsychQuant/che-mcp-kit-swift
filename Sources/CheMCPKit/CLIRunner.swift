@@ -123,7 +123,7 @@ public enum CLIRunner {
                     arguments[key] = str
                 } else if let num = value as? NSNumber {
                     // Distinguish bool from number
-                    if CFGetTypeID(num) == CFBooleanGetTypeID() {
+                    if isBoolean(num) {
                         arguments[key] = num.boolValue ? "true" : "false"
                     } else {
                         arguments[key] = "\(num)"
@@ -194,13 +194,24 @@ public enum CLIRunner {
         })
     }
 
+    /// `JSONSerialization` reads `true` and `1` both as `NSNumber`; this tells them apart.
+    private static func isBoolean(_ num: NSNumber) -> Bool {
+        #if canImport(Darwin)
+        return CFGetTypeID(num) == CFBooleanGetTypeID()
+        #else
+        // Foundation outside Apple platforms has no public CoreFoundation. Of what `JSONSerialization` makes there, only a
+        // boolean has this type.
+        return String(cString: num.objCType) == "c"
+        #endif
+    }
+
     /// Convert raw JSON (from stdin) directly to MCP Value, preserving native types.
     public static func jsonToValue(_ obj: Any) -> Value {
         switch obj {
         case let str as String:
             return .string(str)
         case let num as NSNumber:
-            if CFGetTypeID(num) == CFBooleanGetTypeID() {
+            if isBoolean(num) {
                 return .bool(num.boolValue)
             }
             if num.doubleValue == Double(num.intValue) && !"\(num)".contains(".") {
@@ -280,7 +291,7 @@ public enum CLIRunner {
                 let (tool, strArgs) = try parseArgs(args, usageName: usageName)
                 toolName = tool
                 mcpArgs = toMCPArguments(strArgs, tool: tool, tools: tools)
-            } else if isatty(fileno(stdin)) == 0 {
+            } else if isatty(STDIN_FILENO) == 0 {
                 // No tool name in argv — try reading JSON from stdin
                 let inputData = FileHandle.standardInput.readDataToEndOfFile()
                 guard let input = String(data: inputData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),

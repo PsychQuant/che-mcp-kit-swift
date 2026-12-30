@@ -1,3 +1,4 @@
+#if os(macOS)   // replaces a signed macOS binary: codesign, spctl, ACLs
 import CommonCrypto
 import Foundation
 
@@ -627,3 +628,4 @@ public enum SelfUpdate {
         }
     }
 }
+#endif
