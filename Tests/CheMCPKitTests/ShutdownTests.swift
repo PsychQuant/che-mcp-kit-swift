@@ -35,7 +35,7 @@ struct BinaryPathResolverTests {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let real = dir.appendingPathComponent("real")
-        FileManager.default.createFile(atPath: real.path, contents: Data())
+        _ = FileManager.default.createFile(atPath: real.path, contents: Data())
         let hop = dir.appendingPathComponent("hop")
         let link = dir.appendingPathComponent("link")
         try FileManager.default.createSymbolicLink(at: hop, withDestinationURL: real)

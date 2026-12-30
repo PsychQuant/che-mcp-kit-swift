@@ -6,7 +6,8 @@ its own copy of this code, and security fixes landed in one copy but not the oth
 This package is meant to be the single copy they all depend on; servers are moving to it
 one at a time.
 
-Library product: `CheMCPKit`. Requires macOS 15 and Swift 6.2.3 or later. It brings
+Library product: `CheMCPKit`. Requires macOS 15 and Swift 6.2.3 or later. It also builds on Linux (Ubuntu 24.04, Swift
+6.4.2), without `SelfUpdate` and `SystemSignatureVerifier`, which replace a signed macOS binary. It brings
 [`modelcontextprotocol/swift-sdk`](https://github.com/modelcontextprotocol/swift-sdk) 1.x with it: a server depends on
 this package only, `import CheMCPKit` includes `MCP`, and the allowed range of the SDK stands in one place. The
 `Package.resolved` of each server picks the version. Version 0.2.1 is the last one for macOS 14 and swift-sdk 0.12.

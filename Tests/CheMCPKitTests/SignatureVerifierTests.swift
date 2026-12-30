@@ -1,3 +1,4 @@
+#if os(macOS)   // SelfUpdate exists only there
 import Foundation
 import Testing
 @testable import CheMCPKit
@@ -311,3 +312,4 @@ struct VerifyAndInstallOrderingTests {
         #expect(!FileManager.default.fileExists(atPath: s.temp))
     }
 }
+#endif

@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 
 /// Unified argv[0] resolver for diagnostic + self-update entry points.

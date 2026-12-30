@@ -1,3 +1,4 @@
+#if os(macOS)   // SelfUpdate exists only there
 import Foundation
 import Testing
 @testable import CheMCPKit
@@ -61,3 +62,4 @@ struct CompanionChecksumTests {
         #expect(message.contains("`spctl -a -vvv -t install <file>`"))
     }
 }
+#endif

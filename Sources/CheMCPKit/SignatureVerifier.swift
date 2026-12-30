@@ -1,3 +1,4 @@
+#if os(macOS)   // replaces a signed macOS binary: codesign, spctl, ACLs
 import Foundation
 
 /// Decides whether a downloaded binary may replace the installed one.
@@ -163,3 +164,4 @@ public struct SystemSignatureVerifier: SignatureVerifying {
         func get() -> Data { lock.lock(); defer { lock.unlock() }; return data }
     }
 }
+#endif

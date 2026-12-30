@@ -1,7 +1,7 @@
 # Runs `swift build` and `swift test` on every push to main and every PR against it.
 #
-# Runner: macOS, because the package links CommonCrypto and the tests use macOS-only
-# APIs (codesign/spctl stubs, ACLs via `chmod +a`, mkfifo). The opt-in tests that verify a
+# Runner: macOS, because the package links CommonCrypto and most tests of the self-update use macOS-only
+# APIs (codesign/spctl stubs, ACLs via `chmod +a`, mkfifo). A second job builds and tests the rest on Linux. The opt-in tests that verify a
 # real signed and notarized binary (CHE_MCP_KIT_SIGNED_FIXTURE) are skipped here: CI has no
 # such binary and no need for network notarization lookups.
 #
@@ -47,6 +47,22 @@ jobs:
           key: ${{ runner.os }}-spm-${{ hashFiles('Package.swift') }}
           restore-keys: |
             ${{ runner.os }}-spm-
+
+      - name: swift build
+        run: swift build
+
+      - name: swift test
+        run: swift test
+
+  linux:
+    name: swift build + swift test (Linux)
+    runs-on: ubuntu-latest
+    container: swift:6.4.2-noble
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
 
       - name: swift build
         run: swift build

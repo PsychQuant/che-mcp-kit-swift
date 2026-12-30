@@ -1,3 +1,4 @@
+#if os(macOS)   // SelfUpdate exists only there
 import Foundation
 import Testing
 @testable import CheMCPKit
@@ -59,3 +60,4 @@ struct SelfUpdateFailureLineTests {
         #expect(escaped.contains("boom\\n\\x1b[2Jfake"))
     }
 }
+#endif

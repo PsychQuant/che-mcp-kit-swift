@@ -1,3 +1,4 @@
+#if os(macOS)   // SelfUpdate exists only there
 import Testing
 @testable import CheMCPKit
 
@@ -35,3 +36,4 @@ struct VersionOrderingTests {
         #expect(!SelfUpdate.isNewer(candidate: "", than: "0.1.0"))
     }
 }
+#endif
